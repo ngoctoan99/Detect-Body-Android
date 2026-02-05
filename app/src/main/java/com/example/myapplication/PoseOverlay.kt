@@ -16,19 +16,30 @@ val connectionColor = Color(0xFF2196F3)
 fun PoseOverlay(
     pose: Pose?,
     lensFacing: Int,
-    imageWidth: Int,
-    imageHeight: Int,
+    imageWidth: Int,imageHeight: Int,
     modifier: Modifier = Modifier
 ) {
+    // Reset bộ lọc nếu pose bị mất để tránh bị "nhảy" điểm khi người quay lại frame
+    if (pose == null) {
+        PoseSmoother.reset()
+    }
     Canvas(modifier = modifier) {
         pose?.let { currentPose ->
-            drawConnections(currentPose.allPoseLandmarks, lensFacing, imageWidth, imageHeight)
+            // 1. Tính toán tất cả các tọa độ đã làm mượt trước
+            val smoothedPoints = currentPose.allPoseLandmarks.associate { landmark ->
+                val rawOffset = landmarkToOffset(landmark, lensFacing, imageWidth, imageHeight)
+                landmark.landmarkType to PoseSmoother.getSmoothedOffset(landmark.landmarkType, rawOffset)
+            }
+            // 2. Vẽ Connections dựa trên điểm đã mượt
+            drawConnections(currentPose.allPoseLandmarks, smoothedPoints)
+            // 3. Vẽ Landmarks
             currentPose.allPoseLandmarks.forEach { landmark ->
                 if (landmark.inFrameLikelihood > 0.5f) {
+                    val center = smoothedPoints[landmark.landmarkType] ?: Offset.Zero
                     drawCircle(
                         color = landmarkColor,
-                        radius = 8.dp.toPx(),
-                        center = landmarkToOffset(landmark, lensFacing, imageWidth, imageHeight)
+                        radius = 6.dp.toPx(), // Giảm nhỏ lại một chút trông sẽ tinh tế hơn
+                        center = center
                     )
                 }
             }
@@ -38,9 +49,7 @@ fun PoseOverlay(
 
 private fun DrawScope.drawConnections(
     landmarks: List<PoseLandmark>,
-    lensFacing: Int,
-    imageWidth: Int,
-    imageHeight: Int
+    smoothedPoints: Map<Int, Offset>
 ) {
     val connections = listOf(
         Pair(PoseLandmark.LEFT_SHOULDER, PoseLandmark.RIGHT_SHOULDER),
@@ -60,15 +69,17 @@ private fun DrawScope.drawConnections(
     connections.forEach { (startId, endId) ->
         val startLandmark = landmarks.find { it.landmarkType == startId }
         val endLandmark = landmarks.find { it.landmarkType == endId }
+        val startOffset = smoothedPoints[startId]
+        val endOffset = smoothedPoints[endId]
 
-        if (startLandmark != null && endLandmark != null &&
+        if (startLandmark != null && endLandmark != null && startOffset != null && endOffset != null &&
             startLandmark.inFrameLikelihood > 0.5f && endLandmark.inFrameLikelihood > 0.5f
         ) {
             drawLine(
-                color = landmarkColor,
-                start = landmarkToOffset(startLandmark, lensFacing, imageWidth, imageHeight),
-                end = landmarkToOffset(endLandmark, lensFacing, imageWidth, imageHeight),
-                strokeWidth = 8.dp.toPx()
+                color = connectionColor,
+                start = startOffset,
+                end = endOffset,
+                strokeWidth = 3.dp.toPx()
             )
         }
     }
