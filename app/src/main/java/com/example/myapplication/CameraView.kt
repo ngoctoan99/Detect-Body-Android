@@ -9,9 +9,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -20,8 +18,10 @@ import androidx.lifecycle.LifecycleOwner
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.pose.Pose
 import com.google.mlkit.vision.pose.PoseDetection
+import com.google.mlkit.vision.pose.PoseDetector
 import com.google.mlkit.vision.pose.accurate.AccuratePoseDetectorOptions
 import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 @Composable
@@ -33,8 +33,6 @@ fun CameraView(
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
-
-    // Pose Detector chỉ được tạo 1 lần
     val poseDetector = remember {
         val options = AccuratePoseDetectorOptions.Builder()
             .setDetectorMode(PoseDetectorOptions.STREAM_MODE)
@@ -51,19 +49,12 @@ fun CameraView(
 
     AndroidView(
         factory = { ctx ->
-            val previewView = PreviewView(ctx)
-            startCamera(
-                context = ctx,
-                lifecycleOwner = lifecycleOwner,
-                previewView = previewView,
-                lensFacing = lensFacing,
-                poseDetector = poseDetector,
-                cameraExecutor = cameraExecutor,
-                onPoseDetected = onPoseDetected,
-                onDimensionsChanged = onDimensionsChanged
-            )
-            previewView
+            PreviewView(ctx).apply {
+                // scaleType này giúp preview tràn màn hình đẹp hơn
+                scaleType = PreviewView.ScaleType.FILL_CENTER
+            }
         },
+        modifier = Modifier.fillMaxSize(),
         update = { previewView ->
             startCamera(
                 context = context,
@@ -75,8 +66,7 @@ fun CameraView(
                 onPoseDetected = onPoseDetected,
                 onDimensionsChanged = onDimensionsChanged
             )
-        },
-        modifier = Modifier.fillMaxSize()
+        }
     )
 }
 
@@ -86,8 +76,8 @@ private fun startCamera(
     lifecycleOwner: LifecycleOwner,
     previewView: PreviewView,
     lensFacing: Int,
-    poseDetector: com.google.mlkit.vision.pose.PoseDetector,
-    cameraExecutor: java.util.concurrent.Executor,
+    poseDetector: PoseDetector,
+    cameraExecutor: ExecutorService,
     onPoseDetected: (Pose) -> Unit,
     onDimensionsChanged: (Int, Int) -> Unit
 ) {
@@ -95,31 +85,32 @@ private fun startCamera(
     cameraProviderFuture.addListener({
         val cameraProvider = cameraProviderFuture.get()
 
+        // 1. Cấu hình Preview
         val preview = Preview.Builder().build().also {
             it.setSurfaceProvider(previewView.surfaceProvider)
         }
 
+        // 2. Cấu hình ImageAnalysis (TỐI ƯU HIỆU NĂNG Ở ĐÂY)
         val imageAnalyzer = ImageAnalysis.Builder()
+            // Chỉ định độ phân giải vừa đủ để tăng FPS (ML Kit Pose hoạt động tốt nhất ở ~480x640 hoặc 720p)
+//            .setTargetResolution(Size(720, 1280))
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
             .build()
-            .also {
-                it.setAnalyzer(cameraExecutor) { imageProxy ->
-                    val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-                    val image = imageProxy.image
-                    if (image != null) {
-                        val analysisWidth: Int
-                        val analysisHeight: Int
-                        if (rotationDegrees == 90 || rotationDegrees == 270) {
-                            analysisWidth = imageProxy.height
-                            analysisHeight = imageProxy.width
-                        } else {
-                            analysisWidth = imageProxy.width
-                            analysisHeight = imageProxy.height
-                        }
-                        onDimensionsChanged(analysisWidth, analysisHeight)
+            .also { analyzer ->
+                analyzer.setAnalyzer(cameraExecutor) { imageProxy ->
+                    val mediaImage = imageProxy.image
+                    if (mediaImage != null) {
+                        val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+                        // Cập nhật kích thước khung hình cho việc vẽ Overlay
+                        val isRotated = rotationDegrees == 90 || rotationDegrees == 270
+                        val width = if (isRotated) imageProxy.height else imageProxy.width
+                        val height = if (isRotated) imageProxy.width else imageProxy.height
+                        onDimensionsChanged(width, height)
 
-                        val processImage = InputImage.fromMediaImage(image, rotationDegrees)
-                        poseDetector.process(processImage)
+                        val inputImage = InputImage.fromMediaImage(mediaImage, rotationDegrees)
+
+                        poseDetector.process(inputImage)
                             .addOnSuccessListener { pose ->
                                 onPoseDetected(pose)
                             }
@@ -148,7 +139,7 @@ private fun startCamera(
                 imageAnalyzer
             )
         } catch (exc: Exception) {
-            Log.e("CameraView", "Use case binding failed", exc)
+            Log.e("CameraView", "Binding failed", exc)
         }
     }, ContextCompat.getMainExecutor(context))
 }
